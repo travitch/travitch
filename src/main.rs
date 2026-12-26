@@ -25,6 +25,17 @@ struct MyRepositoriesQuery;
 struct GaloisRepositoriesQuery;
 
 
+/// Report any GraphQL errors in a response.  GitHub can return partial data
+/// alongside errors (e.g., a collaborator repository the token cannot access),
+/// in which case the affected nodes are null.
+fn report_errors<T>(response: &Response<T>) {
+    if let Some(errs) = &response.errors {
+        for e in errs {
+            eprintln!("Warning: GraphQL error: {}", e);
+        }
+    }
+}
+
 /// Execute the github repository query in data/query.graphql
 fn query_my_github(github_api_token : &str) -> anyhow::Result<my_repositories_query::ResponseData> {
     let vars = my_repositories_query::Variables {
@@ -37,6 +48,7 @@ fn query_my_github(github_api_token : &str) -> anyhow::Result<my_repositories_qu
 
     let res = client.post("https://api.github.com/graphql").json(&request_body).headers(headers).send()?;
     let response_body: Response<my_repositories_query::ResponseData> = res.json()?;
+    report_errors(&response_body);
     response_body.data.ok_or(anyhow::anyhow!("No data in query response"))
 }
 
@@ -59,6 +71,7 @@ fn query_galois_github(github_api_token : &str) -> anyhow::Result<Vec<galois_rep
 
         let res = client.post("https://api.github.com/graphql").json(&request_body).headers(headers).send()?;
         let response_body: Response<galois_repositories_query::ResponseData> = res.json()?;
+        report_errors(&response_body);
         let resp_data = response_body.data.ok_or(anyhow::anyhow!("No data in query response"))?;
 
         let galois = &resp_data.organization.as_ref().expect("Missing organization query results");
@@ -166,17 +179,23 @@ fn make_data(raw_data : my_repositories_query::ResponseData, galois_raw_data : V
     // First, extract the repositories attached to the github user
     let user = raw_data.user.expect("Missing user query results");
     let user_repos_edges = user.repositories.edges.expect("Missing user repository edges");
-    for repo in user_repos_edges.iter() {
-        let repo_node = repo.as_ref().expect("Expected repository edge").node.as_ref().expect("Expected repository node");
-        add_json_repo_entry(&mut data, &repo_node.as_repository());
+    // Edges or nodes can be null when GitHub returns partial results (e.g., the
+    // token cannot access a repository); skip those rather than failing.
+    for (i, repo) in user_repos_edges.iter().enumerate() {
+        match repo.as_ref().and_then(|e| e.node.as_ref()) {
+            Some(repo_node) => add_json_repo_entry(&mut data, &repo_node.as_repository()),
+            None => eprintln!("Warning: skipping null user repository entry at index {}", i),
+        }
     }
 
     for gdata in galois_raw_data {
       let galois = gdata.organization.expect("Missing organization query results");
       let galois_repos_edges = galois.repositories.edges.expect("Missing galois repository edges");
-      for repo in galois_repos_edges.iter() {
-          let repo_node = repo.as_ref().expect("Expected repository edge").node.as_ref().expect("Expected repository node");
-          add_json_repo_entry(&mut data, &repo_node.as_repository());
+      for (i, repo) in galois_repos_edges.iter().enumerate() {
+          match repo.as_ref().and_then(|e| e.node.as_ref()) {
+              Some(repo_node) => add_json_repo_entry(&mut data, &repo_node.as_repository()),
+              None => eprintln!("Warning: skipping null GaloisInc repository entry at index {}", i),
+          }
       }
     }
 
